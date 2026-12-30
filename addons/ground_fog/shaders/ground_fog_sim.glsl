@@ -55,8 +55,14 @@ layout(set = 7, binding = 0) readonly buffer Obstacles {
 layout(set = 8, binding = 0) uniform sampler2D in_mist;
 layout(rgba16f, set = 9, binding = 0) uniform restrict writeonly image2D out_mist;
 
+// No-fog region: xy = centre (fog-local XZ), zw = half extents (x, z).
+layout(set = 10, binding = 0) readonly buffer NoFog {
+    vec4 boxes[];
+} no_fog;
+
 const int MAX_DISTURBANCES = 64;
 const int MAX_OBSTACLES = 32;
+const int MAX_NO_FOG = 16;
 
 layout(push_constant, std430) uniform Params {
     vec4 resolution_domain; // xy = grid resolution, zw = domain size (x, z)
@@ -65,8 +71,8 @@ layout(push_constant, std430) uniform Params {
     vec4 weather;           // x = refill time, yz = wind, w = weather scale
     vec4 noise;             // x = weather amount (bank thickness), y = weather speed, z = noise scale, w = disturbance count
     vec4 reset;             // x = reset interval, y = fade duration, z = frame weight, w = max speed
-    vec4 solids;            // x = obstacle count, y = vorticity confinement, zw = reserved
-    vec4 mist;              // x = turbulence strength, y = dye seed time, zw = reserved
+    vec4 solids;            // x = obstacle count, y = vorticity confinement, z = no-fog count, w = shift x (cells)
+    vec4 mist;              // x = turbulence strength, y = dye seed time, z = shift y (cells), w = reserved
 } params;
 
 const mat2 ROT = mat2(0.80, -0.60, 0.60, 0.80);
@@ -232,6 +238,28 @@ bool inside_solid(vec2 p)
     return false;
 }
 
+// No-fog mask: 1 outside every region, 0 inside, feathered over a 0.8 m band
+// measured from the region border so cleared patches fade softly into fog.
+float no_fog_weight(vec2 p)
+{
+    int count = int(params.solids.z + 0.5);
+    if (count <= 0)
+        return 1.0;
+    float w = 1.0;
+    for (int i = 0; i < MAX_NO_FOG; ++i)
+    {
+        if (i >= count)
+            break;
+        vec4 b = no_fog.boxes[i];
+        vec2 d = abs(p - b.xy) - b.zw;          // signed distance to the box per axis
+        float dist = length(max(d, vec2(0.0))) + min(max(d.x, d.y), 0.0);
+        w *= smoothstep(0.0, 0.80, dist);
+        if (w <= 0.0)
+            break;
+    }
+    return w;
+}
+
 void main()
 {
     ivec2 id = ivec2(gl_GlobalInvocationID.xy);
@@ -244,6 +272,16 @@ void main()
     vec2 domainSize = params.resolution_domain.zw;
     vec2 cell = domainSize / vec2(res);
     vec2 world = (uv - 0.5) * domainSize;
+
+    // Domain relocation for follow mode: read every input one integer cell
+    // offset away so simulated fog keeps its world position when the finite
+    // domain is shifted. Cells whose source lies outside the old interior
+    // (including the old 1-cell zero border) are "fresh" and reseeded from
+    // the weather target instead of importing the zero border strip.
+    ivec2 shiftCells = ivec2(int(round(params.solids.w)), int(round(params.mist.z)));
+    vec2 suv = uv + vec2(shiftCells) * texel;
+    ivec2 srcId = id + shiftCells;
+    bool fresh = (srcId.x < 1 || srcId.y < 1 || srcId.x >= res.x - 1 || srcId.y >= res.y - 1);
 
     float dtSub = params.thickness_dt_time.z;
     float time = params.thickness_dt_time.w;
@@ -269,23 +307,28 @@ void main()
     bool solidU = inside_solid(world + vec2(0.0, cell.y));
     bool nearSolid = solidL || solidR || solidD || solidU;
 
-    vec4 state = texture(in_state, uv);
+    vec4 state = texture(in_state, suv);
     float h = max(state.r, 0.0);
     vec2 velOld = state.gb;
+    if (fresh)
+    {
+        h = 0.0;
+        velOld = vec2(0.0);
+    }
 
-    vec2 uvL = uv - vec2(texel.x, 0.0);
-    vec2 uvR = uv + vec2(texel.x, 0.0);
-    vec2 uvD = uv - vec2(0.0, texel.y);
-    vec2 uvU = uv + vec2(0.0, texel.y);
+    vec2 uvL = suv - vec2(texel.x, 0.0);
+    vec2 uvR = suv + vec2(texel.x, 0.0);
+    vec2 uvD = suv - vec2(0.0, texel.y);
+    vec2 uvU = suv + vec2(0.0, texel.y);
 
     vec4 sL = texture(in_state, uvL);
     vec4 sR = texture(in_state, uvR);
     vec4 sD = texture(in_state, uvD);
     vec4 sU = texture(in_state, uvU);
-    vec4 sDL = texture(in_state, uv - texel);
-    vec4 sDR = texture(in_state, uv + vec2(texel.x, -texel.y));
-    vec4 sUL = texture(in_state, uv + vec2(-texel.x, texel.y));
-    vec4 sUR = texture(in_state, uv + texel);
+    vec4 sDL = texture(in_state, suv - texel);
+    vec4 sDR = texture(in_state, suv + vec2(texel.x, -texel.y));
+    vec4 sUL = texture(in_state, suv + vec2(-texel.x, texel.y));
+    vec4 sUR = texture(in_state, suv + texel);
 
     float hLraw = max(sL.r, 0.0);
     float hRraw = max(sR.r, 0.0);
@@ -308,7 +351,7 @@ void main()
     vec2 vUR = (solidR || solidU) ? velOld : sUR.gb;
 
     // --- Velocity: Catmull-Rom semi-Lagrangian self-advection, then SWE forces ---
-    vec2 backUV = uv - velOld * dtSub / domainSize;
+    vec2 backUV = suv - velOld * dtSub / domainSize;
     vec2 vel = sample_cubic(in_state, backUV, texel).gb;
 
     // Isotropic 9-point Laplacian: rotationally invariant, damps the one-cell
@@ -506,6 +549,7 @@ void main()
     hNew += addH * dtSub + bankAdd * dtSub;
 
     bool border = (id.x < 1 || id.y < 1 || id.x >= res.x - 1 || id.y >= res.y - 1);
+    float keep = no_fog_weight(world);
     if (border)
     {
         vel = vec2(0.0);
@@ -513,9 +557,13 @@ void main()
     }
     else if (!solidC)
     {
-        float target = target_thickness(world, time);
-        float relax = 1.0 - exp(-dtSub / refillTime);
+        float target = target_thickness(world, time) * keep;
+        // Inside a no-fog region fog clears quickly (0.3 s); outside it refills
+        // with the usual long weather constant once the area is removed.
+        float relaxTime = mix(0.30, refillTime, keep);
+        float relax = 1.0 - exp(-dtSub / relaxTime);
         hNew += (target - hNew) * relax;
+        hNew *= keep;
     }
 
     if (solidC)
@@ -535,7 +583,7 @@ void main()
     hNew = clamp(hNew, 0.0, maxThickness);
 
     // --- Detail coordinates: Catmull-Rom advect all three sets ---
-    vec2 uvBackDetail = uv - velOld * dtSub / domainSize;
+    vec2 uvBackDetail = suv - velOld * dtSub / domainSize;
     vec4 n0Adv = sample_cubic(in_noise0, uvBackDetail, texel);
     vec4 n1Adv = sample_cubic(in_noise1, uvBackDetail, texel);
     vec2 c0 = n0Adv.xy;
@@ -563,6 +611,13 @@ void main()
     float w2 = smoothstep(0.0, fade, age2) * smoothstep(0.0, fade, period - age2);
     float wsum = max(w0 + w1 + w2, 1e-4);
     vec2 blended = (w0 * c0 + w1 * c1 + w2 * c2) / wsum;
+    if (fresh)
+    {
+        c0 = world * ns;
+        c1 = world * ns + vec2(3.7, 1.9);
+        c2 = world * ns + vec2(-2.3, 4.1);
+        blended = world * ns;
+    }
 
     // --- Advected mist dye: high-contrast Catmull-Rom semi-Lagrangian ---
     // Unlike the blended detail coordinates, this field is never averaged away:
@@ -574,10 +629,31 @@ void main()
     mist.r = max(mist.r - dyeClear * dtSub, 0.0) + dyeBank * dtSub;
     mist.g = max(mist.g + dyeSwirl * dtSub + dyeBank * dtSub * 0.6, 0.0);
     mist.b = clamp(0.92 * mist.b + abs(vorticityStrength * (vR.y - vL.y - vU.x + vD.x)) * dtSub * 0.25, 0.0, 2.0);
+    mist.r *= keep;
+    mist.g *= keep;
     mist.r = clamp(mist.r, 0.0, 2.2);
     mist.g = clamp(mist.g, 0.0, 2.2);
     if (border || solidC)
         mist = vec4(0.0, 0.0, 0.0, 1.0);
+
+    // Newly exposed cells after a domain relocation start at the current weather
+    // target (and its mist seed) so the strip that scrolls into view is already
+    // a full cloud field instead of a hole that takes RefillTime to fill.
+    if (fresh && !border)
+    {
+        if (solidC)
+        {
+            hNew = 0.0;
+            vel = vec2(0.0);
+            mist = vec4(0.0, 0.0, 0.0, 1.0);
+        }
+        else
+        {
+            hNew = target_thickness(world, time) * keep;
+            vel = wind;
+            mist = vec4(mist_seed(world, time) * keep, filament_seed(world, time) * keep, 0.0, 1.0);
+        }
+    }
 
     imageStore(out_state, id, vec4(hNew, vel.x, vel.y, detail_value(blended)));
     imageStore(out_noise0, id, vec4(c0, c1));

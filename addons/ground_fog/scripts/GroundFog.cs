@@ -28,9 +28,11 @@ public partial class GroundFog : Node3D
 {
     public const int MaxDisturbances = 64;
     public const int MaxObstacles = 32;
+    public const int MaxNoFogRegions = 16;
     private const int MaxPointLights = 8;
     private const int DisturbanceStride = 64;
     private const int ObstacleStride = 16;
+    private const int NoFogStride = 16;
     private const int ParamBytes = 128;
 
     // ======================== 可导出参数 ========================
@@ -174,6 +176,33 @@ public partial class GroundFog : Node3D
     [Export(PropertyHint.Range, "0.01,1.0,0.01")]
     public float SoftDistance = 0.18f;
 
+    // ------------------------ 地形 ------------------------
+
+    /// <summary>
+    ///     可选地形高度图：覆盖当前雾域 XZ 范围的灰度图，R 通道 = 相对高度 0~1。
+    ///     提供后雾层底面贴合地形起伏（斜坡/台地），留空则退回平坦地面（地面高度 = 节点 Y）。
+    /// </summary>
+    [Export] public Texture2D TerrainHeightMap;
+
+    /// <summary>高度图 R=0 对应的世界高度偏移（相对 GroundFog 节点 Y），单位米。</summary>
+    [Export] public float TerrainHeightOffset = 0.0f;
+
+    /// <summary>高度缩放：世界高度 = Offset + R * Scale（单位米），负值可表现洼地。</summary>
+    [Export] public float TerrainHeightScale = 1.0f;
+
+    // ------------------------ 跟随 ------------------------
+
+    /// <summary>
+    ///     雾域跟随目标（通常为玩家）。目标相对雾域中心的 XZ 距离超过 <see cref="FollowThreshold"/> 时，
+    ///     雾域按整格平移并重定位本节点：已模拟的雾、染料与障碍/无雾区相对世界的位置保持不变，
+    ///     新露出的边按天气目标重新播种，从而在有限域上实现随角色滚动的"无限"雾场。
+    /// </summary>
+    [Export] public Node3D FollowTarget;
+
+    /// <summary>触发整格重定位的 XZ 距离阈值（米）。</summary>
+    [Export(PropertyHint.Range, "0.2,16.0,0.1")]
+    public float FollowThreshold = 2.0f;
+
     // ======================== 内部状态 ========================
 
     private struct Disturbance
@@ -192,6 +221,13 @@ public partial class GroundFog : Node3D
     }
 
     private struct ObstacleBox
+    {
+        public Vector2 Center;
+        public Vector2 Half;
+    }
+
+    /// <summary>无雾区：世界 XZ 矩形（fog-local 中心 + 半边长），来自 ground_fog_no_fog 分组的 Area3D。</summary>
+    private struct NoFogBox
     {
         public Vector2 Center;
         public Vector2 Half;
@@ -222,6 +258,7 @@ public partial class GroundFog : Node3D
     private readonly List<Disturbance> _pending = new();
     private readonly List<BodyState> _bodies = new();
     private readonly List<VisualInstance3D> _obstacles = new();
+    private readonly List<Area3D> _noFogAreas = new();
     private readonly List<OmniLight3D> _pointLights = new();
     private readonly Vector4[] _pointPositions = new Vector4[MaxPointLights];
     private readonly Vector4[] _pointColors = new Vector4[MaxPointLights];
@@ -240,6 +277,7 @@ public partial class GroundFog : Node3D
     private Rid _sampler;
     private Rid _disturbBuffer;
     private Rid _obstacleBuffer;
+    private Rid _noFogBuffer;
 
     private Rid _stateA, _stateB, _noise0A, _noise0B, _noise1A, _noise1B;
     private Rid _mistA, _mistB;
@@ -248,8 +286,9 @@ public partial class GroundFog : Node3D
 
     private readonly byte[] _disturbBytes = new byte[MaxDisturbances * DisturbanceStride];
     private readonly byte[] _obstacleBytes = new byte[MaxObstacles * ObstacleStride];
+    private readonly byte[] _noFogBytes = new byte[MaxNoFogRegions * NoFogStride];
     private readonly byte[] _pushData = new byte[ParamBytes];
-    private readonly Rid[] _setScratch = new Rid[10];
+    private readonly Rid[] _setScratch = new Rid[12];
     private readonly Dictionary<(ulong, ulong, uint, int), Rid> _setCache = new();
 
     private bool _initializedGpu;
@@ -262,6 +301,19 @@ public partial class GroundFog : Node3D
     private readonly HashSet<ulong> _trackedLights = new();
     private readonly HashSet<ulong> _trackedObstacles = new();
     private readonly HashSet<ulong> _trackedBodies = new();
+    private readonly HashSet<ulong> _trackedNoFog = new();
+
+    // Pending integer-cell domain relocation (consumed by the next dispatched substep).
+    private Vector2I _pendingShiftCells;
+
+    // Terrain height map cache: sampled R range + 1x1 fallback texture.
+    private Texture2D _terrainTracked;
+    private float _terrainMinR;
+    private float _terrainMaxR;
+    private float _terrainMin;
+    private float _terrainMax;
+    private bool _terrainRangeValid;
+    private ImageTexture _terrainFallback;
 
     /// <summary>模拟累计时间（秒）；暂停时不递增。</summary>
     public double ElapsedTime => _elapsedTime;
@@ -410,6 +462,12 @@ public partial class GroundFog : Node3D
             if (node is Node3D n3 && _trackedBodies.Add(n3.GetInstanceId()))
                 _bodies.Add(CreateBodyState(n3));
         }
+
+        foreach (var node in GetTree().GetNodesInGroup("ground_fog_no_fog"))
+        {
+            if (node is Area3D area && _trackedNoFog.Add(area.GetInstanceId()) && _noFogAreas.Count < MaxNoFogRegions)
+                _noFogAreas.Add(area);
+        }
     }
 
     private static BodyState CreateBodyState(Node3D node)
@@ -554,7 +612,12 @@ public partial class GroundFog : Node3D
             _groupRefreshTimer = 0.0;
             _RefreshGroups();
         }
+        // Relocate the finite domain to follow the target before building the
+        // fog-local snapshots, so obstacles/disturbances keep their world place.
+        UpdateFollow();
+
         var obstacles = BuildObstacleSnapshot();
+        var noFog = BuildNoFogSnapshot();
         UpdateMaterialParameters(obstacles);
 
         // Auto-registered bodies push the fog according to their own motion.
@@ -565,8 +628,53 @@ public partial class GroundFog : Node3D
         var reset = _resetRequested;
         _resetRequested = false;
         var time = (float)(_elapsedTime % 10000.0);
+        // Only consume the relocation when the sim will actually dispatch this
+        // frame (zero-delta frames early-out inside ExecuteSim).
+        var shiftCells = Vector2I.Zero;
+        if (dt > 1e-5f)
+        {
+            shiftCells = _pendingShiftCells;
+            _pendingShiftCells = Vector2I.Zero;
+        }
 
-        RenderingServer.CallOnRenderThread(Callable.From(() => ExecuteSim(dt, time, snapshot, obstacles, reset)));
+        RenderingServer.CallOnRenderThread(
+            Callable.From(() => ExecuteSim(dt, time, snapshot, obstacles, noFog, reset, shiftCells)));
+    }
+
+    // ======================== 雾域跟随 ========================
+
+    /// <summary>
+    ///     Whole-cell domain relocation: when the follow target drifts beyond the
+    ///     threshold, snap the node by an integer number of cells. The sim shader
+    ///     re-samples its input textures with that cell offset (out[id] = in[id + shift]),
+    ///     so simulated fog stays exactly where it was in world space, while the
+    ///     newly exposed strips are seeded from the weather target.
+    /// </summary>
+    private void UpdateFollow()
+    {
+        if (FollowTarget == null || !IsInstanceValid(FollowTarget))
+            return;
+
+        var target = FollowTarget.GlobalPosition;
+        var origin = GlobalPosition;
+        var dx = target.X - origin.X;
+        var dz = target.Z - origin.Z;
+        var threshold = Mathf.Max(FollowThreshold, 0.01f);
+        if (dx * dx + dz * dz < threshold * threshold)
+            return;
+
+        var cellX = DomainSize.X / Mathf.Max(GridSize, 1);
+        var cellZ = DomainSize.Y / Mathf.Max(GridSize, 1);
+        if (cellX <= 1e-6f || cellZ <= 1e-6f)
+            return;
+
+        var sx = Mathf.RoundToInt(dx / cellX);
+        var sz = Mathf.RoundToInt(dz / cellZ);
+        if (sx == 0 && sz == 0)
+            return;
+
+        GlobalPosition = new Vector3(origin.X + sx * cellX, origin.Y, origin.Z + sz * cellZ);
+        _pendingShiftCells += new Vector2I(sx, sz);
     }
 
     // ======================== 物体自动推雾 ========================
@@ -694,6 +802,7 @@ public partial class GroundFog : Node3D
 
         _disturbBuffer = _device.StorageBufferCreate((uint)(MaxDisturbances * DisturbanceStride));
         _obstacleBuffer = _device.StorageBufferCreate((uint)(MaxObstacles * ObstacleStride));
+        _noFogBuffer = _device.StorageBufferCreate((uint)(MaxNoFogRegions * NoFogStride));
 
         RunInitGpu(0.0f);
         _initializedGpu = true;
@@ -732,6 +841,7 @@ public partial class GroundFog : Node3D
         _sampler = FreeRid(_sampler);
         _disturbBuffer = FreeRid(_disturbBuffer);
         _obstacleBuffer = FreeRid(_obstacleBuffer);
+        _noFogBuffer = FreeRid(_noFogBuffer);
         _stateA = FreeRid(_stateA);
         _stateB = FreeRid(_stateB);
         _noise0A = FreeRid(_noise0A);
@@ -778,7 +888,7 @@ public partial class GroundFog : Node3D
         _mistCur = _mistA;
         _mistOther = _mistB;
 
-        BuildParams(0.0f, time, 0, 0.0f, 0);
+        BuildParams(0.0f, time, 0, 0.0f, 0, 0, Vector2I.Zero);
         _setScratch[0] = GetImageSet(_initShader, _stateA, 0);
         _setScratch[1] = GetImageSet(_initShader, _noise0A, 1);
         _setScratch[2] = GetImageSet(_initShader, _noise1A, 2);
@@ -786,7 +896,8 @@ public partial class GroundFog : Node3D
         Dispatch(_initPipeline, 4);
     }
 
-    private void ExecuteSim(float dt, float time, Disturbance[] disturbances, ObstacleBox[] obstacles, bool reset)
+    private void ExecuteSim(float dt, float time, Disturbance[] disturbances, ObstacleBox[] obstacles,
+        NoFogBox[] noFog, bool reset, Vector2I shiftCells)
     {
         if (!_initializedGpu || _device == null || !_stateCur.IsValid)
             return;
@@ -806,6 +917,13 @@ public partial class GroundFog : Node3D
         {
             PackObstacles(obstacles, obstacleCount);
             _device.BufferUpdate(_obstacleBuffer, 0, (uint)(obstacleCount * ObstacleStride), _obstacleBytes);
+        }
+
+        var noFogCount = Math.Min(noFog.Length, MaxNoFogRegions);
+        if (noFogCount > 0)
+        {
+            PackNoFog(noFog, noFogCount);
+            _device.BufferUpdate(_noFogBuffer, 0, (uint)(noFogCount * NoFogStride), _noFogBytes);
         }
 
         var safeDt = Mathf.Clamp(dt, 0.0f, 0.05f);
@@ -832,7 +950,9 @@ public partial class GroundFog : Node3D
         var frameWeight = 30.0f * safeDt / substeps;
         for (var step = 0; step < substeps; step++)
         {
-            BuildParams(dtSub, time, count, frameWeight, obstacleCount);
+            // The cell relocation is applied once, by the first substep.
+            BuildParams(dtSub, time, count, frameWeight, obstacleCount, noFogCount,
+                step == 0 ? shiftCells : Vector2I.Zero);
 
             _setScratch[0] = GetSamplerSet(_simShader, _stateCur, 0);
             _setScratch[1] = GetSamplerSet(_simShader, _noise0Cur, 1);
@@ -844,8 +964,9 @@ public partial class GroundFog : Node3D
             _setScratch[7] = GetStorageSet(_simShader, _obstacleBuffer, 7);
             _setScratch[8] = GetSamplerSet(_simShader, _mistCur, 8);
             _setScratch[9] = GetImageSet(_simShader, _mistOther, 9);
+            _setScratch[10] = GetStorageSet(_simShader, _noFogBuffer, 10);
 
-            Dispatch(_simPipeline, 10);
+            Dispatch(_simPipeline, 11);
 
             (_stateCur, _stateOther) = (_stateOther, _stateCur);
             (_noise0Cur, _noise0Other) = (_noise0Other, _noise0Cur);
@@ -960,6 +1081,107 @@ public partial class GroundFog : Node3D
         }
     }
 
+    private void PackNoFog(NoFogBox[] source, int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            var o = source[i];
+            var offset = i * NoFogStride;
+            PutFloat(_noFogBytes, offset + 0, o.Center.X);
+            PutFloat(_noFogBytes, offset + 4, o.Center.Y);
+            PutFloat(_noFogBytes, offset + 8, o.Half.X);
+            PutFloat(_noFogBytes, offset + 12, o.Half.Y);
+        }
+    }
+
+    /// <summary>
+    ///     Collect no-fog regions: every Area3D in group "ground_fog_no_fog" whose
+    ///     CollisionShape3D children intersect the fog layer, projected to a world XZ
+    ///     box. The simulation fades thickness (and dye) to zero inside and feathers
+    ///     the edge over a soft band; removing the area lets fog refill normally.
+    /// </summary>
+    private NoFogBox[] BuildNoFogSnapshot()
+    {
+        if (_noFogAreas.Count == 0)
+            return Array.Empty<NoFogBox>();
+
+        var center = new Vector2(GlobalPosition.X, GlobalPosition.Z);
+        var list = new List<NoFogBox>(_noFogAreas.Count);
+        foreach (var area in _noFogAreas)
+        {
+            if (area == null || !IsInstanceValid(area) || !area.Monitoring)
+                continue;
+
+            foreach (var child in area.GetChildren())
+            {
+                if (child is not CollisionShape3D cs)
+                    continue;
+                var shape = cs.Shape;
+                if (shape == null)
+                    continue;
+
+                Vector3 half;
+                switch (shape)
+                {
+                    case BoxShape3D box:
+                        half = box.Size * 0.5f;
+                        break;
+                    case SphereShape3D sphere:
+                        half = Vector3.One * sphere.Radius;
+                        break;
+                    case CylinderShape3D cylinder:
+                        half = new Vector3(cylinder.Radius, cylinder.Height * 0.5f, cylinder.Radius);
+                        break;
+                    case CapsuleShape3D capsule:
+                        half = new Vector3(capsule.Radius, capsule.Height * 0.5f, capsule.Radius);
+                        break;
+                    default:
+                        continue;
+                }
+
+                var xf = cs.GlobalTransform;
+                var minX = float.MaxValue;
+                var minZ = float.MaxValue;
+                var maxX = float.MinValue;
+                var maxZ = float.MinValue;
+                var minY = float.MaxValue;
+                var maxY = float.MinValue;
+                for (var c = 0; c < 8; c++)
+                {
+                    var local = new Vector3(
+                        (c & 1) != 0 ? half.X : -half.X,
+                        (c & 2) != 0 ? half.Y : -half.Y,
+                        (c & 4) != 0 ? half.Z : -half.Z);
+                    var w = xf * local;
+                    minX = Mathf.Min(minX, w.X);
+                    maxX = Mathf.Max(maxX, w.X);
+                    minZ = Mathf.Min(minZ, w.Z);
+                    maxZ = Mathf.Max(maxZ, w.Z);
+                    minY = Mathf.Min(minY, w.Y);
+                    maxY = Mathf.Max(maxY, w.Y);
+                }
+
+                // A no-fog volume only matters if it actually overlaps the fog layer.
+                if (maxY <= GlobalPosition.Y + _terrainMin + 0.01f ||
+                    minY >= GlobalPosition.Y + _terrainMax + RenderLayerHeight + 0.02f)
+                    continue;
+
+                var boxHalf = new Vector2((maxX - minX) * 0.5f, (maxZ - minZ) * 0.5f);
+                if (boxHalf.X < 0.02f || boxHalf.Y < 0.02f)
+                    continue;
+                list.Add(new NoFogBox
+                {
+                    Center = new Vector2((minX + maxX) * 0.5f, (minZ + maxZ) * 0.5f) - center,
+                    Half = boxHalf
+                });
+                if (list.Count >= MaxNoFogRegions)
+                    return list.ToArray();
+            }
+        }
+
+        return list.Count > 0 ? list.ToArray() : Array.Empty<NoFogBox>();
+    }
+
     private ObstacleBox[] BuildObstacleSnapshot()
     {
         if (_obstacles.Count == 0)
@@ -997,7 +1219,8 @@ public partial class GroundFog : Node3D
 
             // Only obstacles that actually intersect the fog layer block it;
             // otherwise floating/high objects punch phantom holes in the ground fog.
-            if (maxY <= GlobalPosition.Y + 0.01f || minY >= GlobalPosition.Y + RenderLayerHeight + 0.02f)
+            if (maxY <= GlobalPosition.Y + _terrainMin + 0.01f ||
+                minY >= GlobalPosition.Y + _terrainMax + RenderLayerHeight + 0.02f)
                 continue;
 
             var half = new Vector2((maxX - minX) * 0.5f, (maxZ - minZ) * 0.5f);
@@ -1012,7 +1235,8 @@ public partial class GroundFog : Node3D
         return list.Count > 0 ? list.ToArray() : Array.Empty<ObstacleBox>();
     }
 
-    private void BuildParams(float dtSub, float time, int disturbCount, float frameWeight, int obstacleCount)
+    private void BuildParams(float dtSub, float time, int disturbCount, float frameWeight, int obstacleCount,
+        int noFogCount, Vector2I shiftCells)
     {
         WriteVec4(0, GridSize, GridSize, DomainSize.X, DomainSize.Y);
         WriteVec4(16, BaseThickness, Mathf.Min(MaxThickness, LayerHeight), dtSub, time);
@@ -1021,8 +1245,10 @@ public partial class GroundFog : Node3D
         WriteVec4(64, WeatherAmount, WeatherSpeed, NoiseScale, disturbCount);
         WriteVec4(80, Mathf.Max(NoiseResetInterval, 0.1f), Mathf.Max(NoiseFadeDuration, 0.01f),
             frameWeight, Mathf.Max(MaxSpeed, 0.1f));
-        WriteVec4(96, obstacleCount, Vorticity, 0.0f, 0.0f);
-        WriteVec4(112, Turbulence, Mathf.Max(DyeSeedTime, 0.5f), 0.0f, 0.0f);
+        // Godot caps push constants at 128 bytes, so the two relocation cells
+        // share the reserved slots of the solids and mist vectors.
+        WriteVec4(96, obstacleCount, Vorticity, noFogCount, shiftCells.X);
+        WriteVec4(112, Turbulence, Mathf.Max(DyeSeedTime, 0.5f), shiftCells.Y, 0.0f);
     }
 
     private void WriteVec4(int offset, float x, float y, float z, float w)
@@ -1082,6 +1308,7 @@ public partial class GroundFog : Node3D
         _material.SetShaderParameter("phase_g", Mathf.Clamp(PhaseG, 0.0f, 0.9f));
         _material.SetShaderParameter("light_scale", Mathf.Max(LightScale, 0.05f));
         _material.SetShaderParameter("soft_distance", Mathf.Max(SoftDistance, 0.001f));
+        UpdateTerrainParameters();
 
         Array.Clear(_pointPositions, 0, _pointPositions.Length);
         Array.Clear(_pointColors, 0, _pointColors.Length);
@@ -1115,5 +1342,72 @@ public partial class GroundFog : Node3D
         }
         _material.SetShaderParameter("obstacle_boxes", _renderObstacleBoxes);
         _material.SetShaderParameter("obstacle_count", obstacleCount);
+    }
+
+    // ======================== 地形高度 ========================
+
+    /// <summary>
+    ///     把高度图与其高度范围同步到渲染材质。高度图只在引用变化时读一次像素求 R 范围，
+    ///     每帧只写 uniform；未指定高度图时关闭地形采样（shader 走常量 ground_y）。
+    /// </summary>
+    private void UpdateTerrainParameters()
+    {
+        var tex = TerrainHeightMap;
+        var enabled = tex != null && IsInstanceValid(tex);
+        if (!ReferenceEquals(tex, _terrainTracked) || !_terrainRangeValid)
+        {
+            _terrainTracked = tex;
+            _terrainMinR = 0.0f;
+            _terrainMaxR = 1.0f;
+            if (enabled)
+            {
+                var img = tex.GetImage();
+                if (img != null && !img.IsEmpty())
+                {
+                    if (img.IsCompressed())
+                        img.Decompress();
+                    img.Resize(64, 64, Image.Interpolation.Bilinear);
+                    var minR = float.MaxValue;
+                    var maxR = float.MinValue;
+                    for (var y = 0; y < img.GetHeight(); y++)
+                    {
+                        for (var x = 0; x < img.GetWidth(); x++)
+                        {
+                            var r = img.GetPixel(x, y).R;
+                            minR = Mathf.Min(minR, r);
+                            maxR = Mathf.Max(maxR, r);
+                        }
+                    }
+                    if (minR <= maxR)
+                    {
+                        _terrainMinR = minR;
+                        _terrainMaxR = maxR;
+                    }
+                }
+            }
+            _terrainRangeValid = true;
+        }
+
+        Texture2D bound = tex;
+        if (!enabled)
+        {
+            if (_terrainFallback == null)
+            {
+                var white = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
+                white.Fill(Colors.White);
+                _terrainFallback = ImageTexture.CreateFromImage(white);
+            }
+            bound = _terrainFallback;
+        }
+
+        var a = TerrainHeightOffset + _terrainMinR * TerrainHeightScale;
+        var b = TerrainHeightOffset + _terrainMaxR * TerrainHeightScale;
+        _terrainMin = Mathf.Min(a, b);
+        _terrainMax = Mathf.Max(a, b);
+
+        _material.SetShaderParameter("terrain_height", bound);
+        _material.SetShaderParameter("terrain_params",
+            new Vector4(TerrainHeightOffset, TerrainHeightScale, enabled ? 1.0f : 0.0f, 0.0f));
+        _material.SetShaderParameter("terrain_range", new Vector2(_terrainMin, _terrainMax));
     }
 }

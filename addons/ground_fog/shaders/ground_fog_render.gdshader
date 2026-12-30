@@ -41,6 +41,13 @@ uniform vec3 domain_center = vec3(0.0, 0.0, 0.0);
 uniform float layer_height = 0.6;
 uniform float ground_y = 0.0;
 
+// Optional terrain height map covering the fog domain in XZ (R = relative height).
+// terrain_params: x = base offset, y = height scale, z = enabled (1) / flat (0).
+uniform sampler2D terrain_height : filter_linear, repeat_disable;
+uniform vec4 terrain_params = vec4(0.0, 1.0, 0.0, 0.0);
+// World-space height offset range of the terrain relative to ground_y (for slab bounds).
+uniform vec2 terrain_range = vec2(0.0, 0.0);
+
 uniform int step_count = 16;
 uniform float top_softness = 0.5;
 uniform float top_curve = 1.35;
@@ -85,6 +92,16 @@ vec4 sample_state(vec2 xz)
 float sample_thickness(vec2 xz)
 {
     return max(sample_state(xz).r, 0.0);
+}
+
+// Local ground height: flat plane at ground_y, or sampled terrain height map so
+// the fog layer follows slopes and plateaus instead of assuming flat ground.
+float ground_at(vec2 xz)
+{
+    if (terrain_params.z < 0.5)
+        return ground_y;
+    float h = texture(terrain_height, world_to_fog_uv(xz)).r;
+    return ground_y + terrain_params.x + h * terrain_params.y;
 }
 
 vec4 sample_mist(vec2 xz)
@@ -250,7 +267,7 @@ vec3 segment_lit(vec3 p, float hm, float ym, float dyeM, float vortM, float cosS
         vec3 ps = p + toSun * s;
         float hs = sample_thickness(ps.xz);
         float ms = sample_mist(ps.xz).r;
-        float top1 = ground_y + min(hs * mix(1.0, 0.45 + 0.80 * clamp(ms, 0.0, 1.8), 0.65), layer_height);
+        float top1 = ground_at(ps.xz) + min(hs * mix(1.0, 0.45 + 0.80 * clamp(ms, 0.0, 1.8), 0.65), layer_height);
         float ray1 = ps.y;
         shadow = clamp((top1 - ray1) / max(hm, 0.12) * 1.5, 0.0, 1.0);
         shadow *= 0.30 + 0.85 * clamp(ms, 0.0, 1.8);
@@ -305,9 +322,10 @@ void fragment()
     vec3 viewDir = clipFar.xyz / clipFar.w;
     vec3 rd = normalize((INV_VIEW_MATRIX * vec4(viewDir, 0.0)).xyz);
 
-    // Slab bounds: world-space axis-aligned box above the ground.
-    float yTop = ground_y + layer_height;
-    vec3 bmin = vec3(domain_center.x - domain_size.x * 0.5, ground_y, domain_center.z - domain_size.y * 0.5);
+    // Slab bounds: world-space axis-aligned box above the (possibly sloped) ground.
+    float yBase = ground_y + terrain_range.x;
+    float yTop = ground_y + terrain_range.y + layer_height;
+    vec3 bmin = vec3(domain_center.x - domain_size.x * 0.5, yBase, domain_center.z - domain_size.y * 0.5);
     vec3 bmax = vec3(domain_center.x + domain_size.x * 0.5, yTop, domain_center.z + domain_size.y * 0.5);
 
     vec3 srd = vec3(
@@ -344,7 +362,7 @@ void fragment()
         // Depth reconstruction has centimetre-scale jitter, so the ground hit must
         // not truncate the march (that would clip thin fog at the bottom of shallow
         // depressions and leave speckled holes); only objects above the ground do.
-        bool cut_by_object = scene_dist < tFar && scene_world.y > ground_y + 0.04;
+        bool cut_by_object = scene_dist < tFar && scene_world.y > ground_at(scene_world.xz) + 0.04;
 
         float t_start = max(tNear, 0.0) + 0.0005;
         float t_end = cut_by_object ? min(tFar, scene_dist) : tFar;
@@ -377,7 +395,7 @@ void fragment()
 
             vec3 pStart = ro + rd * t_start;
             vec4 prev = sample_state(pStart.xz);
-            vec4 prevM = sample_mist_layer(pStart.xz, pStart.y - ground_y, max(prev.r, 0.0));
+            vec4 prevM = sample_mist_layer(pStart.xz, pStart.y - ground_at(pStart.xz), max(prev.r, 0.0));
 
             float T = 1.0;
             vec3 Scat = vec3(0.0);
@@ -392,7 +410,7 @@ void fragment()
                 vec3 pa = ro + rd * ta;
                 vec3 pb = pa + rd * tStep;
                 vec4 cur = sample_state(pb.xz);
-                vec4 curM = sample_mist_layer(pb.xz, pb.y - ground_y, max(cur.r, 0.0));
+                vec4 curM = sample_mist_layer(pb.xz, pb.y - ground_at(pb.xz), max(cur.r, 0.0));
 
                 vec3 pm = 0.5 * (pa + pb);
                 float wisp = wisp_noise(pm, wisp_scale);
@@ -403,14 +421,14 @@ void fragment()
                 float surfGain = wispGain * 0.65;
                 float h0n = min(h0 * mix(1.0, 0.45 + 0.80 * clamp(prevM.r, 0.0, 1.8), surfGain), layer_height);
                 float h1n = min(h1 * mix(1.0, 0.45 + 0.80 * clamp(curM.r, 0.0, 1.8), surfGain), layer_height);
-                float ya0 = pa.y - ground_y;
-                float ya1 = pb.y - ground_y;
+                float ya0 = pa.y - ground_at(pa.xz);
+                float ya1 = pb.y - ground_at(pb.xz);
                 float frac = fog_fraction(h0n, h1n, h0n - ya0, h1n - ya1, softness, curve);
 
                 if (frac > 0.0)
                 {
                     float hm = 0.5 * (h0n + h1n);
-                    float ym = max(pm.y - ground_y, 0.0);
+                    float ym = max(pm.y - ground_at(pm.xz), 0.0);
                     float topT = clamp(ym / max(hm, 0.05), 0.0, 1.0);
 
                     // High-contrast advected dye drives the density itself, so
