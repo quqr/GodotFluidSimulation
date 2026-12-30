@@ -1,0 +1,112 @@
+[gd_scene load_steps=9 format=3]
+
+[ext_resource type="Script" path="res://Scenes/Fluid25D3DTest.cs" id="1_script"]
+[ext_resource type="Script" path="res://addons/fluid_simulation/scripts/Core/FluidSimulation2D.cs" id="2_fluid"]
+[ext_resource type="Shader" path="res://addons/fluid_simulation/shaders/fluid25d_ground.gdshader" id="3_ground"]
+
+[sub_resource type="Environment" id="Environment_scene"]
+background_mode = 1
+background_color = Color(0.02, 0.028, 0.045, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.45, 0.52, 0.65, 1)
+ambient_light_energy = 0.55
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_ground"]
+size = Vector2(16, 16)
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_ground"]
+shader = ExtResource("3_ground")
+
+[sub_resource type="BoxMesh" id="BoxMesh_pillar"]
+size = Vector3(0.45, 1, 0.45)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pillar"]
+albedo_color = Color(0.52, 0.58, 0.68, 1)
+roughness = 0.78
+
+[node name="Fluid25D3DTest" type="Node3D" node_paths=PackedStringArray("FluidSim", "FluidSlices", "OrbitCamera", "InfoLabel", "FluidViewport", "FluidView")]
+script = ExtResource("1_script")
+FluidSim = NodePath("FluidSimulation2D")
+FluidSlices = NodePath("FluidSlices")
+OrbitCamera = NodePath("OrbitCamera")
+InfoLabel = NodePath("UI/Info")
+FluidViewport = NodePath("FluidViewport")
+FluidView = NodePath("FluidViewport/FluidView")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_scene")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+light_color = Color(1, 0.94, 0.84, 1)
+light_energy = 1.35
+shadow_enabled = true
+
+[node name="Ground" type="MeshInstance3D" parent="."]
+mesh = SubResource("PlaneMesh_ground")
+material_override = SubResource("ShaderMaterial_ground")
+
+[node name="FluidSlices" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.35, 0)
+
+[node name="FluidSimulation2D" type="Node" parent="."]
+script = ExtResource("2_fluid")
+SimulationResolution = Vector2(456, 256)
+DyeResolution = Vector2(910, 512)
+Curl = 1.0
+DensityDissipation = 0.6
+PresentationMode = 1
+VolumeShadowStrength = 0.5
+VolumeNoiseStrength = 0.35
+VolumeJitter = 0.6
+
+[node name="PillarLeft" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1.9, 0, 0, 0, 1, -2.8, 0.95, -1)
+mesh = SubResource("BoxMesh_pillar")
+material_override = SubResource("StandardMaterial3D_pillar")
+
+[node name="PillarRight" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1.5, 0, 0, 0, 1, 2.75, 0.75, -0.9)
+mesh = SubResource("BoxMesh_pillar")
+material_override = SubResource("StandardMaterial3D_pillar")
+
+[node name="PillarFront" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.75, 0, 0, 0, 1, 2.55, 0.375, 1.8)
+mesh = SubResource("BoxMesh_pillar")
+material_override = SubResource("StandardMaterial3D_pillar")
+
+[node name="FluidViewport" type="SubViewport" parent="."]
+transparent_bg = true
+disable_3d = true
+gui_disable_input = true
+size = Vector2i(910, 512)
+render_target_update_mode = 4
+
+[node name="FluidView" type="TextureRect" parent="FluidViewport"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+expand_mode = 1
+stretch_mode = 5
+
+[node name="OrbitCamera" type="Camera3D" parent="."]
+fov = 45.0
+near = 0.1
+far = 100.0
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.6, 3.1, 7)
+
+[node name="UI" type="CanvasLayer" parent="."]
+
+[node name="Info" type="Label" parent="UI"]
+offset_left = 24.0
+offset_top = 18.0
+offset_right = 1500.0
+offset_bottom = 110.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.86, 0.92, 1, 1)
+theme_override_colors/font_outline_color = Color(0, 0, 0, 0.85)
+theme_override_constants/outline_size = 5
+theme_override_font_sizes/font_size = 18
+text = "2.5D in 3D scene"
