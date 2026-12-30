@@ -530,12 +530,18 @@ public partial class GroundFog : Node3D
         // let hardware depth discard fog in front of tall pillars and characters;
         // the shader now handles all scene occlusion through depth_texture and
         // raymarches the world-space fog AABB per pixel.
+        // The quad's vertices are emitted directly in clip space (skip_vertex_transform),
+        // so its world-space position is meaningless for culling; the default 2x2 AABB
+        // around the fog origin would get frustum-culled whenever the fog center is
+        // off-screen (e.g. camera looking at the terrain zones away from the center).
+        // Expand the cull margin so the full-screen pass is always submitted.
         _slabInstance = new MeshInstance3D
         {
             Name = "FogSlab",
             Mesh = new QuadMesh { Size = new Vector2(2.0f, 2.0f) },
             MaterialOverride = _material,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            ExtraCullMargin = 16384.0f,
             Visible = false
         };
         AddChild(_slabInstance);
