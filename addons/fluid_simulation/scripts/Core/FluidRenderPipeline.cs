@@ -633,10 +633,21 @@ public class FluidRenderPipeline
             _pc96, 96, _volumeXGroups, _volumeYGroups);
 
         // Composite/upsample low-res premultiplied result into the existing display target.
-        var compositePc = _pc16.AsSpan();
-        WritePushConstant(in sim.DyeResolution, compositePc);
+        // Transparent mode emits straight alpha (legacy); opaque mode composites over
+        // ClearColor so the 2.5D presentation can sit on a non-transparent background.
+        var compositePc = _pc32.AsSpan();
+        WritePushConstant(in sim.DyeResolution, compositePc); // vec2 size (8B) + 8B padding
+        if (sim.VolumeOpaqueBackground)
+        {
+            var bg = sim.ClearColor;
+            WriteVec4(compositePc[16..], bg.R, bg.G, bg.B, 1.0f);
+        }
+        else
+        {
+            WriteVec4(compositePc[16..], 0.0f, 0.0f, 0.0f, 0.0f);
+        }
         // set0=sampler2D(volume_lowres), set1=image2D(display_output)
         RunCompute(_gpu.VolumeCompositePipeline, _gpu.TexIdVolumeLowRes, [_gpu.TexIdDisplayOutput],
-            _pc16, 8, _dyeXGroups, _dyeYGroups);
+            _pc32, 32, _dyeXGroups, _dyeYGroups);
     }
 }

@@ -249,6 +249,13 @@ public partial class FluidSimulation2D : Node
     /// <summary>颜色场计算着色器在 Y 维度的工作组数量，ceil(DyeResolution.Y / 8)。</summary>
     private int _dyeYGroups;
 
+    /// <summary>
+    ///     Volume25D 是否把体积结果与 <see cref="ClearColor"/> 合成为不透明背景（alpha = 1）。
+    ///     false（默认）保持直通 alpha 的透明叠加语义，与透明背景/多层合成兼容；
+    ///     true 时输出 scatter + T * ClearColor，可直接铺在不透明背景上。
+    /// </summary>
+    [Export] public bool VolumeOpaqueBackground = false;
+
     /// <summary>体积步进低分辨率输出纹理的尺寸，由 DyeResolution × VolumeRenderScale 得到。</summary>
     public Vector2I VolumeResolution { get; private set; }
 
