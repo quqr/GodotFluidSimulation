@@ -7,7 +7,7 @@ namespace Tests;
 ///     流体模拟测试场景控制器，演示流体模拟的完整使用流程。
 ///     <para>
 ///         功能包括：初始化流体模拟和障碍物绘制器、处理鼠标绘制交互、
-///         将摄像机位置同步到流体域中心、键盘快捷键（Space/P/C/F5）、
+///         将摄像机位置同步到流体域中心、键盘快捷键（Space/P/C/V/F5）、
 ///         HSV 颜色轮换的 Colorful 模式。
 ///     </para>
 /// </summary>
@@ -96,6 +96,15 @@ public partial class WorldFluidTest : Node2D
                         break;
                     case Key.C:
                         FluidSim?.ClearFluid();
+                        break;
+                    case Key.V:
+                        if (FluidSim != null)
+                        {
+                            FluidSim.PresentationMode = FluidSim.PresentationMode == PresentationMode.Legacy
+                                ? PresentationMode.Volume25D
+                                : PresentationMode.Legacy;
+                            GD.Print($"PresentationMode -> {FluidSim.PresentationMode}");
+                        }
                         break;
                 }
                 break;

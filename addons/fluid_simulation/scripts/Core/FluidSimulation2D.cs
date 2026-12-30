@@ -167,8 +167,73 @@ public partial class FluidSimulation2D : Node
 
     // ======================== 后处理参数 ========================
 
-    /// <summary>是否启用 Display 着色效果（WFS shading），使流体看起来更有立体感。</summary>
+    /// <summary>是否启用 Display 着色效果（WFS shading），使流体看起来更有立体感。仅 Legacy 模式生效。</summary>
     [Export] public bool EnableShading = true;
+
+    /// <summary>呈现模式。默认 Legacy 保持现有 2D 显示；Volume25D 启用 2.5D 体积呈现。</summary>
+    [Export] public PresentationMode PresentationMode = PresentationMode.Legacy;
+
+    /// <summary>2.5D 体积呈现的最大厚度（世界单位）。仅 Volume25D 模式生效。</summary>
+    [Export(PropertyHint.Range, "1,1000,1,or_greater")]
+    public float VolumeThickness = 120.0f;
+
+    /// <summary>厚度为最大值且密度饱和时的最大不透明度（0~1）。由它反推消光系数。</summary>
+    [Export(PropertyHint.Range, "0.05,0.999,0.01")]
+    public float VolumeMaxOpacity = 0.85f;
+
+    /// <summary>体积步进采样次数。次数越多层状噪点越少，开销线性增长。</summary>
+    [Export(PropertyHint.Range, "4,128,1")]
+    public int VolumeStepCount = 32;
+
+    /// <summary>体积步进渲染分辨率相对 DyeResolution 的缩放倍率。</summary>
+    [Export(PropertyHint.Range, "0.25,1.0,0.05")]
+    public float VolumeRenderScale = 0.5f;
+
+    /// <summary>指向光源的方向（屏幕/域空间，x 向右、y 向下、z 指向观察者）。会自动归一化。</summary>
+    [Export] public Vector3 VolumeLightDirection = new(-0.35f, -0.55f, 0.75f);
+
+    /// <summary>方向光强度。</summary>
+    [Export(PropertyHint.Range, "0,4,0.05")]
+    public float VolumeLightIntensity = 1.0f;
+
+    /// <summary>参与厚度映射和密度归一化的染料亮度参考值，亮度达到该值时视为满密度。</summary>
+    [Export(PropertyHint.Range, "0.05,4,0.05")]
+    public float VolumeDensityReference = 0.6f;
+
+    /// <summary>环境光比例，避免背光面完全变黑。</summary>
+    [Export(PropertyHint.Range, "0,1,0.01")]
+    public float VolumeAmbient = 0.25f;
+
+    /// <summary>自阴影强度。0 表示关闭（Phase 1 默认），建议 Phase 2 使用 0.2~0.8。</summary>
+    [Export(PropertyHint.Range, "0,1,0.01")]
+    public float VolumeShadowStrength = 0.0f;
+
+    /// <summary>程序化三维噪声侵蚀强度。0 表示关闭（Phase 1 默认），建议 Phase 2 使用 0.2~0.5。</summary>
+    [Export(PropertyHint.Range, "0,1,0.01")]
+    public float VolumeNoiseStrength = 0.0f;
+
+    /// <summary>程序化噪声频率（每域高度的噪声单元数）。</summary>
+    [Export(PropertyHint.Range, "1,32,0.5")]
+    public float VolumeNoiseScale = 6.0f;
+
+    /// <summary>程序化噪声沿深度方向的滚动速度（单位/秒）。0 表示静止。</summary>
+    [Export(PropertyHint.Range, "0,2,0.01")]
+    public float VolumeNoiseSpeed = 0.15f;
+
+    /// <summary>
+    ///     虚拟视差：满厚度时前后层的屏幕空间 UV 偏移量。0 表示关闭，建议 0.02~0.10；
+    ///     过大会暴露薄板边缘。仅 Volume25D 模式生效。
+    /// </summary>
+    [Export(PropertyHint.Range, "-0.25,0.25,0.01")]
+    public Vector2 VolumeParallax = Vector2.Zero;
+
+    /// <summary>逐像素抖动强度（0~1），用于打散步进层状条纹；0 为关闭，建议 0.5~0.8。</summary>
+    [Export(PropertyHint.Range, "0,1,0.05")]
+    public float VolumeJitter = 0.0f;
+
+    /// <summary>自阴影步数（0~8）；0 关闭，建议 4~6。仅在 VolumeShadowStrength > 0 时生效。</summary>
+    [Export(PropertyHint.Range, "0,8,1")]
+    public int VolumeShadowSteps = 6;
 
     // ======================== 计算调度参数 ========================
 
@@ -183,6 +248,18 @@ public partial class FluidSimulation2D : Node
 
     /// <summary>颜色场计算着色器在 Y 维度的工作组数量，ceil(DyeResolution.Y / 8)。</summary>
     private int _dyeYGroups;
+
+    /// <summary>体积步进低分辨率输出纹理的尺寸，由 DyeResolution × VolumeRenderScale 得到。</summary>
+    public Vector2I VolumeResolution { get; private set; }
+
+    /// <summary>体积步进计算着色器在 X 维度的工作组数量。</summary>
+    private int _volumeXGroups;
+
+    /// <summary>体积步进计算着色器在 Y 维度的工作组数量。</summary>
+    private int _volumeYGroups;
+
+    /// <summary>模拟累计时间（秒），用于体积噪声动画；暂停时不递增。</summary>
+    public double ElapsedTime { get; private set; }
 
     // ======================== 输出纹理 ========================
 
@@ -232,6 +309,12 @@ public partial class FluidSimulation2D : Node
         _dyeXGroups = (int)((DyeResolution.X - 1) / 8 + 1);
         _dyeYGroups = (int)((DyeResolution.Y - 1) / 8 + 1);
 
+        var volumeResX = Mathf.Max(1, Mathf.CeilToInt(DyeResolution.X * VolumeRenderScale));
+        var volumeResY = Mathf.Max(1, Mathf.CeilToInt(DyeResolution.Y * VolumeRenderScale));
+        VolumeResolution = new Vector2I(volumeResX, volumeResY);
+        _volumeXGroups = (volumeResX - 1) / 8 + 1;
+        _volumeYGroups = (volumeResY - 1) / 8 + 1;
+
         _gpu = new GPUResourceManager();
         _renderPipeline = new FluidRenderPipeline();
         RenderingServer.CallOnRenderThread(Callable.From(InitializeGPU));
@@ -279,6 +362,7 @@ public partial class FluidSimulation2D : Node
         }
 
         _previousEnabled = true;
+        ElapsedTime += dt;
 
         if (FollowNode != null && IsInstanceValid(FollowNode))
         {
@@ -306,8 +390,9 @@ public partial class FluidSimulation2D : Node
     private void InitializeGPU()
     {
         _gpu.ClearUniformSetCache();
-        _gpu.Initialize(SimulationResolution, DyeResolution, ClearColor, MaxBatchPoints);
-        _renderPipeline.Initialize(_gpu, _simXGroups, _simYGroups, _dyeXGroups, _dyeYGroups);
+        _gpu.Initialize(SimulationResolution, DyeResolution, VolumeResolution, ClearColor, MaxBatchPoints);
+        _renderPipeline.Initialize(_gpu, _simXGroups, _simYGroups, _dyeXGroups, _dyeYGroups,
+            _volumeXGroups, _volumeYGroups);
     }
 
     // ======================== 公共 API ========================

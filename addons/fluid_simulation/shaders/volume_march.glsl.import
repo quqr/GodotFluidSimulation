@@ -1,0 +1,14 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://cq03j3y44n03d"
+path="res://.godot/imported/volume_march.glsl-fecfcab90fc26621ee465287d2313e9c.res"
+
+[deps]
+
+source_file="res://addons/fluid_simulation/shaders/volume_march.glsl"
+dest_files=["res://.godot/imported/volume_march.glsl-fecfcab90fc26621ee465287d2313e9c.res"]
+
+[params]
+

@@ -212,8 +212,12 @@ z_index = -1
 
 [node name="FluidSimulation2D" type="Node" parent="FluidDomain" unique_id=1066662224]
 script = ExtResource("2_fluid")
-SimulationResolution = Vector2(456, 256)
+SimulationResolution = Vector2(912, 512)
 Curl = 1.0
+PresentationMode = 1
+VolumeShadowStrength = 0.5
+VolumeNoiseStrength = 0.35
+VolumeJitter = 0.6
 
 [node name="FluidDisplay" type="TextureRect" parent="FluidDomain" unique_id=1109890304]
 z_index = -1

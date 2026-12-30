@@ -20,27 +20,40 @@ public class FluidRenderPipeline
     private readonly byte[] _pc16 = new byte[16];
     private readonly byte[] _pc32 = new byte[32];
     private readonly byte[] _pc48 = new byte[48];
+    private readonly byte[] _pc96 = new byte[96];
     private readonly Rid[] _uniforms = new Rid[4];
     private GPUResourceManager _gpu;
     private int _uniformCount;
     private int _simXGroups, _simYGroups, _dyeXGroups, _dyeYGroups;
+    private int _volumeXGroups, _volumeYGroups;
 
     private static void WritePushConstant<T>(in T value, Span<byte> target) where T : unmanaged
     {
         MemoryMarshal.Write(target, in value);
     }
 
+    /// <summary>向 push constant 缓冲区写入一个 vec4（16 字节）。</summary>
+    private static void WriteVec4(Span<byte> target, float x, float y, float z, float w)
+    {
+        MemoryMarshal.Write(target[..4], in x);
+        MemoryMarshal.Write(target[4..8], in y);
+        MemoryMarshal.Write(target[8..12], in z);
+        MemoryMarshal.Write(target[12..16], in w);
+    }
+
     /// <summary>
     ///     初始化渲染管线，绑定 GPU 资源管理器和计算调度组大小。
     /// </summary>
     internal void Initialize(GPUResourceManager gpu, int simXGroups, int simYGroups,
-        int dyeXGroups, int dyeYGroups)
+        int dyeXGroups, int dyeYGroups, int volumeXGroups, int volumeYGroups)
     {
         _gpu = gpu;
         _simXGroups = simXGroups;
         _simYGroups = simYGroups;
         _dyeXGroups = dyeXGroups;
         _dyeYGroups = dyeYGroups;
+        _volumeXGroups = volumeXGroups;
+        _volumeYGroups = volumeYGroups;
     }
 
     /// <summary>
@@ -74,11 +87,20 @@ public class FluidRenderPipeline
         sim.FluidDomainOffset = Vector2.Zero;
 
         // Post-processing
-        var outputTex = _gpu.TexIdColor;
-        if (sim.EnableShading)
+        Rid outputTex;
+        if (sim.PresentationMode == PresentationMode.Volume25D)
         {
-            Display(sim, outputTex);
+            RenderVolume25D(sim);
             outputTex = _gpu.TexIdDisplayOutput;
+        }
+        else
+        {
+            outputTex = _gpu.TexIdColor;
+            if (sim.EnableShading)
+            {
+                Display(sim, outputTex);
+                outputTex = _gpu.TexIdDisplayOutput;
+            }
         }
 
         if (sim.OutputTexture != null) sim.OutputTexture.TextureRdRid = outputTex;
@@ -567,5 +589,54 @@ public class FluidRenderPipeline
         WritePushConstant(in sim.DyeResolution, pc);
         // set0=sampler2D(dye), set1=image2D(display_output)
         RunCompute(_gpu.DisplayPipeline, inputTex, [_gpu.TexIdDisplayOutput], _pc16, 8, _dyeXGroups, _dyeYGroups);
+    }
+
+    // ======================== 2.5D 体积呈现 ========================
+
+    /// <summary>
+    ///     2.5D 体积呈现：先以低分辨率把 2D 染料步进为预乘体积结果，再合成到 DyeResolution
+    ///     的显示纹理并转换为直通 alpha。模拟段不受影响。
+    /// </summary>
+    private void RenderVolume25D(FluidSimulation2D sim)
+    {
+        var volumeRes = sim.VolumeResolution;
+        var thickness = Mathf.Max(sim.VolumeThickness, 0.001f);
+        var maxOpacity = Mathf.Clamp(sim.VolumeMaxOpacity, 0.001f, 0.999f);
+        var densityReference = Mathf.Max(sim.VolumeDensityReference, 0.001f);
+        var ambient = Mathf.Clamp(sim.VolumeAmbient, 0.0f, 1.0f);
+        var shadowStrength = Mathf.Clamp(sim.VolumeShadowStrength, 0.0f, 1.0f);
+        var noiseStrength = Mathf.Clamp(sim.VolumeNoiseStrength, 0.0f, 1.0f);
+        var noiseScale = Mathf.Max(sim.VolumeNoiseScale, 0.1f);
+        var noiseSpeed = sim.VolumeNoiseSpeed;
+        var lightIntensity = Mathf.Max(sim.VolumeLightIntensity, 0.0f);
+        var stepCount = Math.Clamp(sim.VolumeStepCount, 4, 128);
+        var shadowSteps = Math.Clamp(sim.VolumeShadowSteps, 0, 8);
+        var jitter = Mathf.Clamp(sim.VolumeJitter, 0.0f, 1.0f);
+        var parallax = sim.VolumeParallax;
+        var time = (float)(sim.ElapsedTime % 10000.0);
+
+        var lightDir = sim.VolumeLightDirection;
+        if (lightDir.LengthSquared() < 0.000001f)
+            lightDir = new Vector3(-0.35f, -0.55f, 0.75f);
+        lightDir = lightDir.Normalized();
+
+        var pc = _pc96.AsSpan();
+        WriteVec4(pc[..16], volumeRes.X, volumeRes.Y, thickness, maxOpacity);
+        WriteVec4(pc[16..32], lightDir.X, lightDir.Y, lightDir.Z, lightIntensity);
+        WriteVec4(pc[32..48], densityReference, ambient, shadowStrength, noiseStrength);
+        WriteVec4(pc[48..64], noiseScale, noiseSpeed, time, shadowSteps);
+        WriteVec4(pc[64..80], stepCount, jitter, 0.0f, 0.0f);
+        WriteVec4(pc[80..96], parallax.X, parallax.Y, 0.0f, 0.0f);
+
+        // set0=sampler2D(dye), set1=image2D(volume_lowres)
+        RunCompute(_gpu.VolumeMarchPipeline, _gpu.TexIdColor, [_gpu.TexIdVolumeLowRes],
+            _pc96, 96, _volumeXGroups, _volumeYGroups);
+
+        // Composite/upsample low-res premultiplied result into the existing display target.
+        var compositePc = _pc16.AsSpan();
+        WritePushConstant(in sim.DyeResolution, compositePc);
+        // set0=sampler2D(volume_lowres), set1=image2D(display_output)
+        RunCompute(_gpu.VolumeCompositePipeline, _gpu.TexIdVolumeLowRes, [_gpu.TexIdDisplayOutput],
+            _pc16, 8, _dyeXGroups, _dyeYGroups);
     }
 }

@@ -117,6 +117,17 @@ public class GPUResourceManager
     /// <summary>涡度计算管线，计算速度场的涡度并施加涡度增强力以增加流体旋转细节。</summary>
     internal ComputePipeline VorticityPipeline;
 
+    // ======================== 2.5D 体积呈现资源 ========================
+
+    /// <summary>2.5D 体积步进管线：把 2D 染料解释为有厚度的体积并输出预乘颜色。</summary>
+    internal ComputePipeline VolumeMarchPipeline;
+
+    /// <summary>2.5D 体积合成管线：把低分辨率体积结果放大并转换为直通 alpha。</summary>
+    internal ComputePipeline VolumeCompositePipeline;
+
+    /// <summary>低分辨率体积步进输出纹理 RID（RGBA16F，预乘 alpha）。</summary>
+    internal Rid TexIdVolumeLowRes;
+
     // ======================== 后处理管线 ========================
 
     /// <summary>显示输出纹理，与 DyeResolution 同分辨率。WFS displayShader 输出。</summary>
@@ -130,7 +141,8 @@ public class GPUResourceManager
     /// <param name="dyeResolution">染料/颜色场分辨率（宽 × 高），决定颜色纹理的精度。</param>
     /// <param name="clearColor">流体颜色纹理的清除颜色，也是流体的初始背景颜色。</param>
     /// <param name="maxBatchPoints">批量绘制队列的最大容量。</param>
-    internal void Initialize(Vector2 simResolution, Vector2 dyeResolution, Color clearColor, int maxBatchPoints)
+    internal void Initialize(Vector2 simResolution, Vector2 dyeResolution, Vector2I volumeResolution,
+        Color clearColor, int maxBatchPoints)
     {
         Device = RenderingServer.GetRenderingDevice();
 
@@ -151,6 +163,8 @@ public class GPUResourceManager
         CopyTexturePipeline = CreateComputePipeline("res://addons/fluid_simulation/shaders/copy_texture.glsl");
         CopyTextureRgba32fPipeline = CreateComputePipeline("res://addons/fluid_simulation/shaders/copy_texture_rgba32f.glsl");
         ApplyForceEmitterPipeline = CreateComputePipeline("res://addons/fluid_simulation/shaders/apply_force_emitter.glsl");
+        VolumeMarchPipeline = CreateComputePipeline("res://addons/fluid_simulation/shaders/volume_march.glsl");
+        VolumeCompositePipeline = CreateComputePipeline("res://addons/fluid_simulation/shaders/volume_composite.glsl");
 
         // Simulation textures at simResolution
         var simTexFormat = new RDTextureFormat();
@@ -189,6 +203,20 @@ public class GPUResourceManager
         TexIdInputColors = CreateTexture(dyeTexFormat, clearColor);
         TexIdTempDye = CreateTexture(dyeTexFormat, clearColor);
         TexIdDisplayOutput = CreateTexture(dyeTexFormat, clearColor);
+
+        // 2.5D volume presentation low-resolution target (RGBA16F, premultiplied alpha).
+        var volumeTexFormat = new RDTextureFormat();
+        volumeTexFormat.Format = RenderingDevice.DataFormat.R16G16B16A16Sfloat;
+        volumeTexFormat.TextureType = RenderingDevice.TextureType.Type2D;
+        volumeTexFormat.Width = (uint)volumeResolution.X;
+        volumeTexFormat.Height = (uint)volumeResolution.Y;
+        volumeTexFormat.Mipmaps = 1;
+        volumeTexFormat.UsageBits =
+            RenderingDevice.TextureUsageBits.SamplingBit |
+            RenderingDevice.TextureUsageBits.StorageBit |
+            RenderingDevice.TextureUsageBits.CanCopyToBit |
+            RenderingDevice.TextureUsageBits.CanUpdateBit;
+        TexIdVolumeLowRes = CreateTexture(volumeTexFormat, new Color(0, 0, 0, 0));
 
         // Obstacle textures use rgba32f at simResolution for precise velocity encoding
         var obsFormat = new RDTextureFormat();
@@ -242,6 +270,7 @@ public class GPUResourceManager
         TexIdTemp = FreeRid(TexIdTemp);
         TexIdTempDye = FreeRid(TexIdTempDye);
         TexIdDisplayOutput = FreeRid(TexIdDisplayOutput);
+        TexIdVolumeLowRes = FreeRid(TexIdVolumeLowRes);
 
         TexIdObstacle = FreeRid(TexIdObstacle);
         TexIdObstaclePre = FreeRid(TexIdObstaclePre);
@@ -266,6 +295,8 @@ public class GPUResourceManager
         FreePipeline(CopyTexturePipeline);
         FreePipeline(CopyTextureRgba32fPipeline);
         FreePipeline(ApplyForceEmitterPipeline);
+        FreePipeline(VolumeMarchPipeline);
+        FreePipeline(VolumeCompositePipeline);
     }
 
     /// <summary>
@@ -437,5 +468,6 @@ public class GPUResourceManager
         Device.TextureClear(TexIdColor, clearColor, 0, 1, 0, 1);
         Device.TextureClear(TexIdDivergence, new Color(0, 0, 0), 0, 1, 0, 1);
         Device.TextureClear(TexIdCurl, new Color(0, 0, 0), 0, 1, 0, 1);
+        Device.TextureClear(TexIdVolumeLowRes, new Color(0, 0, 0, 0), 0, 1, 0, 1);
     }
 }

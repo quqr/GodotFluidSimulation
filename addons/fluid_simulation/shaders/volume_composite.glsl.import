@@ -1,0 +1,14 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://boo12xfs456rd"
+path="res://.godot/imported/volume_composite.glsl-943617a35c92b725b0b5f4e90c3b83f2.res"
+
+[deps]
+
+source_file="res://addons/fluid_simulation/shaders/volume_composite.glsl"
+dest_files=["res://.godot/imported/volume_composite.glsl-943617a35c92b725b0b5f4e90c3b83f2.res"]
+
+[params]
+
