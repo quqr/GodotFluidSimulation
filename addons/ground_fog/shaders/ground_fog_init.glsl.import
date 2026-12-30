@@ -1,0 +1,14 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://dlfdr1dkcspkh"
+path="res://.godot/imported/ground_fog_init.glsl-6a2fdeaa77cb9b31027caf00f9d9d254.res"
+
+[deps]
+
+source_file="res://addons/ground_fog/shaders/ground_fog_init.glsl"
+dest_files=["res://.godot/imported/ground_fog_init.glsl-6a2fdeaa77cb9b31027caf00f9d9d254.res"]
+
+[params]
+
