@@ -1,0 +1,264 @@
+[gd_scene load_steps=23 format=3]
+
+[ext_resource type="Script" path="res://Scenes/GroundFogTest.cs" id="1_test"]
+[ext_resource type="Script" path="res://addons/ground_fog/scripts/GroundFog.cs" id="2_fog"]
+[ext_resource type="Script" path="res://Scenes/FogControlPanel.cs" id="3_panel"]
+
+[sub_resource type="Environment" id="Env_night"]
+background_mode = 1
+background_color = Color(0.012, 0.018, 0.03, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.3, 0.38, 0.55, 1)
+ambient_light_energy = 0.45
+
+[sub_resource type="PlaneMesh" id="Mesh_ground"]
+size = Vector2(64, 64)
+
+[sub_resource type="StandardMaterial3D" id="Mat_ground"]
+albedo_color = Color(0.07, 0.095, 0.088, 1)
+roughness = 0.95
+
+[sub_resource type="BoxMesh" id="Mesh_pillar"]
+size = Vector3(0.62, 1.8, 0.62)
+
+[sub_resource type="StandardMaterial3D" id="Mat_pillar"]
+albedo_color = Color(0.46, 0.5, 0.57, 1)
+roughness = 0.82
+
+[sub_resource type="BoxMesh" id="Mesh_crate"]
+size = Vector3(1.1, 0.7, 1.1)
+
+[sub_resource type="StandardMaterial3D" id="Mat_crate"]
+albedo_color = Color(0.42, 0.34, 0.26, 1)
+roughness = 0.88
+
+[sub_resource type="CylinderMesh" id="Mesh_post"]
+top_radius = 0.035
+bottom_radius = 0.06
+height = 0.56
+radial_segments = 12
+rings = 2
+
+[sub_resource type="StandardMaterial3D" id="Mat_post"]
+albedo_color = Color(0.16, 0.17, 0.19, 1)
+roughness = 0.7
+
+[sub_resource type="SphereMesh" id="Mesh_lantern"]
+radius = 0.105
+height = 0.21
+radial_segments = 16
+rings = 8
+
+[sub_resource type="StandardMaterial3D" id="Mat_lantern_glow"]
+albedo_color = Color(1, 0.62, 0.3, 1)
+roughness = 0.4
+emission_enabled = true
+emission = Color(1, 0.56, 0.24, 1)
+emission_energy_multiplier = 2.8
+
+[sub_resource type="CapsuleMesh" id="Mesh_runner"]
+radius = 0.28
+height = 1.15
+radial_segments = 16
+rings = 8
+
+[sub_resource type="StandardMaterial3D" id="Mat_runner"]
+albedo_color = Color(0.95, 0.86, 0.68, 1)
+roughness = 0.62
+
+[sub_resource type="CylinderMesh" id="Mesh_cannon_base"]
+top_radius = 0.26
+bottom_radius = 0.32
+height = 0.5
+radial_segments = 16
+rings = 2
+
+[sub_resource type="CylinderMesh" id="Mesh_cannon_barrel"]
+top_radius = 0.13
+bottom_radius = 0.17
+height = 0.85
+radial_segments = 16
+rings = 2
+
+[sub_resource type="StandardMaterial3D" id="Mat_cannon"]
+albedo_color = Color(0.2, 0.21, 0.24, 1)
+roughness = 0.55
+metallic = 0.6
+
+[sub_resource type="SphereMesh" id="Mesh_bolt"]
+radius = 0.09
+height = 0.18
+radial_segments = 12
+rings = 6
+
+[sub_resource type="StandardMaterial3D" id="Mat_bolt"]
+albedo_color = Color(1, 0.72, 0.35, 1)
+roughness = 0.4
+emission_enabled = true
+emission = Color(1, 0.6, 0.25, 1)
+emission_energy_multiplier = 4.0
+
+[node name="GroundFogTest" type="Node3D" node_paths=PackedStringArray("Fog", "Runner", "Cannon", "Bolt", "OrbitCamera", "InfoLabel")]
+script = ExtResource("1_test")
+Fog = NodePath("GroundFog")
+Runner = NodePath("Runner")
+Cannon = NodePath("Cannon")
+Bolt = NodePath("Bolt")
+OrbitCamera = NodePath("OrbitCamera")
+InfoLabel = NodePath("UI/Info")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Env_night")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+light_color = Color(0.72, 0.82, 1, 1)
+light_energy = 0.95
+shadow_enabled = true
+
+[node name="Ground" type="MeshInstance3D" parent="."]
+mesh = SubResource("Mesh_ground")
+surface_material_override/0 = SubResource("Mat_ground")
+
+[node name="PillarLeft" type="MeshInstance3D" parent="." groups=["ground_fog_obstacles"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.8, 0.9, -1.8)
+mesh = SubResource("Mesh_pillar")
+surface_material_override/0 = SubResource("Mat_pillar")
+
+[node name="PillarRight" type="MeshInstance3D" parent="." groups=["ground_fog_obstacles"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.9, 0.9, -1.5)
+mesh = SubResource("Mesh_pillar")
+surface_material_override/0 = SubResource("Mat_pillar")
+
+[node name="PillarBack" type="MeshInstance3D" parent="." groups=["ground_fog_obstacles"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.5, 0.9, -3.8)
+mesh = SubResource("Mesh_pillar")
+surface_material_override/0 = SubResource("Mat_pillar")
+
+[node name="CrateA" type="MeshInstance3D" parent="." groups=["ground_fog_obstacles"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.2, 0.35, 2.6)
+mesh = SubResource("Mesh_crate")
+surface_material_override/0 = SubResource("Mat_crate")
+
+[node name="CrateB" type="MeshInstance3D" parent="." groups=["ground_fog_obstacles"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.2, 0.35, 2.4)
+mesh = SubResource("Mesh_crate")
+surface_material_override/0 = SubResource("Mat_crate")
+
+[node name="Lantern" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.9, 0, 1.3)
+
+[node name="Post" type="MeshInstance3D" parent="Lantern"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.28, 0)
+mesh = SubResource("Mesh_post")
+surface_material_override/0 = SubResource("Mat_post")
+
+[node name="Glow" type="MeshInstance3D" parent="Lantern"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.64, 0)
+mesh = SubResource("Mesh_lantern")
+surface_material_override/0 = SubResource("Mat_lantern_glow")
+
+[node name="LanternLight" type="OmniLight3D" parent="Lantern" groups=["ground_fog_lights"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.66, 0)
+light_color = Color(1, 0.62, 0.32, 1)
+light_energy = 3.8
+omni_range = 4.6
+omni_attenuation = 1.2
+
+[node name="GroundFog" type="Node3D" parent="." node_paths=PackedStringArray("SunLight")]
+script = ExtResource("2_fog")
+SunLight = NodePath("../Sun")
+DomainSize = Vector2(32, 32)
+GridSize = 320
+LayerHeight = 1.25
+BaseThickness = 0.45
+MaxThickness = 0.95
+Gravity = 0.5
+Drag = 0.55
+Viscosity = 0.03
+HeightDiffusion = 0.02
+RefillTime = 14.0
+WindX = 0.28
+WindZ = 0.08
+WeatherScale = 0.16
+WeatherAmount = 0.32
+WeatherSpeed = 0.07
+NoiseScale = 0.35
+NoiseResetInterval = 6.0
+NoiseFadeDuration = 1.5
+MaxSpeed = 4.5
+Vorticity = 0.55
+Turbulence = 1.15
+DyeSeedTime = 18.0
+LayerShear = 0.85
+DyeContrast = 1.35
+StepCount = 32
+TopSoftness = 0.45
+TopCurve = 1.2
+Extinction = 0.7
+FogColor = Color(0.55, 0.62, 0.74, 1)
+AmbientColor = Color(0.16, 0.2, 0.28, 1)
+ShadowStrength = 0.65
+ShadowDistance = 0.8
+NoiseStrength = 0.65
+WispStrength = 0.65
+WispScale = 1.9
+JitterStrength = 0.55
+PhaseG = 0.55
+LightScale = 1.0
+SoftDistance = 0.18
+
+[node name="Runner" type="Node3D" parent="." groups=["ground_fog_bodies"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.55, 0.6)
+metadata/fog_radius = 0.40
+metadata/fog_half_length = 0.30
+metadata/fog_push_scale = 0.55
+metadata/fog_thin_scale = 0.70
+metadata/fog_bank = 0.30
+metadata/fog_eddy_spin = 0.9
+
+[node name="Body" type="MeshInstance3D" parent="Runner"]
+mesh = SubResource("Mesh_runner")
+surface_material_override/0 = SubResource("Mat_runner")
+
+[node name="Cannon" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.2, 0.42, 2.5)
+
+[node name="Base" type="MeshInstance3D" parent="Cannon"]
+mesh = SubResource("Mesh_cannon_base")
+surface_material_override/0 = SubResource("Mat_cannon")
+
+[node name="Barrel" type="MeshInstance3D" parent="Cannon"]
+transform = Transform3D(1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0.12, -0.38)
+mesh = SubResource("Mesh_cannon_barrel")
+surface_material_override/0 = SubResource("Mat_cannon")
+
+[node name="Bolt" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.6, 0.62, -1.3)
+mesh = SubResource("Mesh_bolt")
+surface_material_override/0 = SubResource("Mat_bolt")
+visible = false
+
+[node name="OrbitCamera" type="Camera3D" parent="."]
+fov = 45.0
+near = 0.05
+far = 100.0
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.7, 9.5)
+
+[node name="UI" type="CanvasLayer" parent="."]
+
+[node name="Info" type="Label" parent="UI"]
+offset_left = 24.0
+offset_top = 18.0
+offset_right = 1600.0
+offset_bottom = 110.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.86, 0.92, 1, 1)
+theme_override_colors/font_outline_color = Color(0, 0, 0, 0.85)
+theme_override_constants/outline_size = 5
+theme_override_font_sizes/font_size = 18
+text = "GroundFog"
+
+[node name="FogPanel" type="CanvasLayer" parent="." node_paths=PackedStringArray("Fog", "Demo")]
+script = ExtResource("3_panel")
+Fog = NodePath("../GroundFog")
+Demo = NodePath("..")
